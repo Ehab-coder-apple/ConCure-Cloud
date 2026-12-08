@@ -109,5 +109,23 @@
             @endif
         </div>
     </div>
+
+    <!-- Report Actions -->
+    <div class="row mt-4">
+        <div class="col-12">
+            <div class="card">
+                <div class="card-body text-center">
+                    <h6 class="mb-3">{{ __('Report Actions') }}</h6>
+                    <div class="btn-group" role="group">
+                        <a href="{{ route('finance.reports.user-performance.print', request()->query()) }}" target="_blank"
+                           class="btn btn-outline-danger">
+                            <i class="fas fa-file-pdf me-1"></i>
+                            {{ __('Print / PDF') }}
+                        </a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
 </div>
 @endsection

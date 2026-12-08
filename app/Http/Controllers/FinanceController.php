@@ -1221,7 +1221,14 @@ class FinanceController extends Controller
         // Get basic report data
         $reportData = $this->getReportData($user);
 
-        return view('finance.reports', $reportData);
+        $currency = DB::table('settings')
+            ->where('clinic_id', $user->clinic_id)
+            ->where('key', 'currency')
+            ->value('value') ?? 'USD';
+
+        $currencySymbol = $this->getCurrencySymbol($currency);
+
+        return view('finance.reports', $reportData + compact('currencySymbol'));
     }
 
     /**
@@ -1250,7 +1257,51 @@ class FinanceController extends Controller
             return response()->json($cashFlowData);
         }
 
-        return view('finance.reports.cash-flow', compact('cashFlowData', 'dateFrom', 'dateTo'));
+        $currency = DB::table('settings')
+            ->where('clinic_id', $user->clinic_id)
+            ->where('key', 'currency')
+            ->value('value') ?? 'USD';
+
+        $currencySymbol = $this->getCurrencySymbol($currency);
+
+        return view('finance.reports.cash-flow', compact('cashFlowData', 'dateFrom', 'dateTo', 'currencySymbol'));
+    }
+
+    /**
+     * Render the Cash Flow report as a downloadable/printable PDF, matching
+     * the Invoices Report pattern: clinic logo header via the shared
+     * components.pdf-clinic-header partial, and the clinic's selected
+     * currency symbol instead of a hardcoded '$'.
+     */
+    public function printCashFlowReport(Request $request)
+    {
+        $user = auth()->user();
+
+        if (!$user->canAccessFinance()) {
+            abort(403, 'Access denied to cash flow reports.');
+        }
+
+        $request->validate([
+            'date_from' => 'nullable|date',
+            'date_to' => 'nullable|date|after_or_equal:date_from',
+        ]);
+
+        $dateFrom = $request->date_from ? \Carbon\Carbon::parse($request->date_from) : now()->startOfMonth();
+        $dateTo = $request->date_to ? \Carbon\Carbon::parse($request->date_to) : now()->endOfMonth();
+
+        $cashFlowData = $this->getCashFlowData($user, $dateFrom, $dateTo);
+
+        $currency = DB::table('settings')
+            ->where('clinic_id', $user->clinic_id)
+            ->where('key', 'currency')
+            ->value('value') ?? 'USD';
+
+        $currencySymbol = $this->getCurrencySymbol($currency);
+
+        $pdf = Pdf::loadView('finance.reports.cash-flow-pdf', compact('cashFlowData', 'dateFrom', 'dateTo', 'currencySymbol'));
+        $pdf->setPaper('a4', 'portrait');
+
+        return $pdf->stream('cash-flow-report-' . now()->format('Y-m-d') . '.pdf');
     }
 
     /**
@@ -1279,7 +1330,50 @@ class FinanceController extends Controller
             return response()->json($profitLossData);
         }
 
-        return view('finance.reports.profit-loss', compact('profitLossData', 'dateFrom', 'dateTo'));
+        $currency = DB::table('settings')
+            ->where('clinic_id', $user->clinic_id)
+            ->where('key', 'currency')
+            ->value('value') ?? 'USD';
+
+        $currencySymbol = $this->getCurrencySymbol($currency);
+
+        return view('finance.reports.profit-loss', compact('profitLossData', 'dateFrom', 'dateTo', 'currencySymbol'));
+    }
+
+    /**
+     * Render the Profit & Loss report as a downloadable/printable PDF,
+     * matching the Invoices Report pattern (clinic logo header + the
+     * clinic's selected currency symbol instead of a hardcoded '$').
+     */
+    public function printProfitLossReport(Request $request)
+    {
+        $user = auth()->user();
+
+        if (!$user->canAccessFinance()) {
+            abort(403, 'Access denied to profit and loss reports.');
+        }
+
+        $request->validate([
+            'date_from' => 'nullable|date',
+            'date_to' => 'nullable|date|after_or_equal:date_from',
+        ]);
+
+        $dateFrom = $request->date_from ? \Carbon\Carbon::parse($request->date_from) : now()->startOfMonth();
+        $dateTo = $request->date_to ? \Carbon\Carbon::parse($request->date_to) : now()->endOfMonth();
+
+        $profitLossData = $this->getProfitLossData($user, $dateFrom, $dateTo);
+
+        $currency = DB::table('settings')
+            ->where('clinic_id', $user->clinic_id)
+            ->where('key', 'currency')
+            ->value('value') ?? 'USD';
+
+        $currencySymbol = $this->getCurrencySymbol($currency);
+
+        $pdf = Pdf::loadView('finance.reports.profit-loss-pdf', compact('profitLossData', 'dateFrom', 'dateTo', 'currencySymbol'));
+        $pdf->setPaper('a4', 'portrait');
+
+        return $pdf->stream('profit-loss-report-' . now()->format('Y-m-d') . '.pdf');
     }
 
     /**
@@ -1335,6 +1429,49 @@ class FinanceController extends Controller
             'selectedUserId',
             'selectedModule'
         ));
+    }
+
+    /**
+     * Render the Per-User Financial report as a downloadable/printable PDF,
+     * matching the Invoices Report pattern (clinic logo header + the
+     * clinic's selected currency symbol).
+     */
+    public function printUserPerformanceReport(Request $request)
+    {
+        $user = auth()->user();
+
+        if (!$user->canAccessFinance()) {
+            abort(403, 'Access denied to user financial reports.');
+        }
+
+        $request->validate([
+            'date_from' => 'nullable|date',
+            'date_to' => 'nullable|date|after_or_equal:date_from',
+            'user_id' => 'nullable|integer|exists:users,id',
+            'module' => 'nullable|string|max:100',
+        ]);
+
+        $dateFrom = $request->date_from ?
+            \Carbon\Carbon::parse($request->date_from)->startOfDay() : now()->startOfMonth();
+        $dateTo = $request->date_to ?
+            \Carbon\Carbon::parse($request->date_to)->endOfDay() : now()->endOfMonth();
+
+        $selectedUserId = $request->filled('user_id') ? (int) $request->user_id : null;
+        $selectedModule = filled($request->module) ? trim((string) $request->module) : null;
+
+        $reportData = $this->getUserPerformanceData($user, $dateFrom, $dateTo, $selectedUserId, $selectedModule);
+
+        $currency = DB::table('settings')
+            ->where('clinic_id', $user->clinic_id)
+            ->where('key', 'currency')
+            ->value('value') ?? 'USD';
+
+        $currencySymbol = $this->getCurrencySymbol($currency);
+
+        $pdf = Pdf::loadView('finance.reports.user-performance-pdf', compact('reportData', 'dateFrom', 'dateTo', 'currencySymbol'));
+        $pdf->setPaper('a4', 'landscape');
+
+        return $pdf->stream('user-performance-report-' . now()->format('Y-m-d') . '.pdf');
     }
 
     /**
