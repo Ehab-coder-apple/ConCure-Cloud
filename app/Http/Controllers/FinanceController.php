@@ -1452,7 +1452,14 @@ class FinanceController extends Controller
 
         $orientation = $request->query('orientation') === 'landscape' ? 'landscape' : 'portrait';
 
-        if (app()->getLocale() === 'ar') {
+        // Route to the Arabic-shaping mPDF renderer whenever the UI locale
+        // is Arabic OR the report actually contains Arabic text (patient
+        // names, staff names, item names, etc. can be in Arabic even while
+        // the clinic's interface language is English). DomPDF has no
+        // bidi/Arabic-presentation-forms support, so any Arabic text it
+        // renders comes out with isolated, unshaped, left-to-right letters -
+        // the exact "opposite/separated letters" symptom this fixes.
+        if (app()->getLocale() === 'ar' || $this->invoicesReportContainsArabic($invoices)) {
             return $this->printInvoicesReportArabic($invoices, $summary, $filters, $currencySymbol, $orientation);
         }
 
@@ -1460,6 +1467,25 @@ class FinanceController extends Controller
         $pdf->setPaper('a4', $orientation);
 
         return $pdf->stream('invoices-report-' . now()->format('Y-m-d') . '.pdf');
+    }
+
+    /**
+     * Detect whether any Arabic-script text appears in the report rows
+     * (patient name, creator name, or item names), so the Arabic-shaping
+     * mPDF renderer is used even when the clinic's active UI locale is
+     * English but the underlying data (e.g. patient/staff names) is Arabic.
+     */
+    private function invoicesReportContainsArabic(\Illuminate\Support\Collection $rows): bool
+    {
+        foreach ($rows as $row) {
+            foreach ([$row->patient_name, $row->user_name, $row->item_types] as $text) {
+                if ($text && preg_match('/[\x{0600}-\x{06FF}]/u', $text)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1632,7 +1658,7 @@ class FinanceController extends Controller
         // Aesthetic invoices don't carry item types - skip whenever an
         // item_type filter is active (there's nothing that could match).
         if (empty($filters['item_type']) && (empty($filters['category']) || $filters['category'] === 'aesthetic')) {
-            $query = AestheticInvoice::with(['patient', 'creator'])
+            $query = AestheticInvoice::with(['patient', 'creator', 'items.treatment'])
                 ->where('clinic_id', $user->clinic_id)
                 ->byDateRange($filters['date_from'], $filters['date_to']);
 
@@ -1641,13 +1667,23 @@ class FinanceController extends Controller
             }
 
             foreach ($query->get() as $invoice) {
+                // Aesthetic invoices don't have a separate "item_type" taxonomy
+                // like dental/finance invoices do, but they do have line items -
+                // show each item's treatment name (falling back to its free-text
+                // description) so the report isn't blank here.
+                $itemNames = $invoice->items
+                    ->map(fn ($item) => $item->treatment->name ?? $item->description)
+                    ->filter()
+                    ->unique()
+                    ->implode(', ');
+
                 $rows->push((object) [
                     'invoice_number' => $invoice->invoice_number,
                     'date' => $invoice->invoice_date,
                     'patient_name' => $invoice->patient ? $invoice->patient->full_name : null,
                     'category' => 'aesthetic',
                     'category_label' => 'Aesthetic',
-                    'item_types' => '',
+                    'item_types' => $itemNames,
                     'user_name' => $invoice->creator ? $invoice->creator->full_name : null,
                     'status' => $invoice->status,
                     'subtotal' => (float) $invoice->subtotal,
@@ -1663,7 +1699,7 @@ class FinanceController extends Controller
 
         // Pharmacy/Inventory sale invoices don't carry item types either.
         if (empty($filters['item_type']) && (empty($filters['category']) || $filters['category'] === 'medicine_sale')) {
-            $query = MedicineSaleInvoice::with(['patient', 'user'])
+            $query = MedicineSaleInvoice::with(['patient', 'user', 'items.medicine'])
                 ->where('clinic_id', $user->clinic_id)
                 ->whereBetween('sold_at', [$filters['date_from'], $filters['date_to']]);
 
@@ -1675,13 +1711,22 @@ class FinanceController extends Controller
                 $total = (float) $invoice->total;
                 $paid = (float) $invoice->paid_amount;
 
+                // Pharmacy sales don't use the dental/finance "item_type"
+                // taxonomy either, but each line item sold a specific
+                // medicine - list the medicine names sold on this invoice.
+                $itemNames = $invoice->items
+                    ->map(fn ($item) => $item->medicine->name ?? null)
+                    ->filter()
+                    ->unique()
+                    ->implode(', ');
+
                 $rows->push((object) [
                     'invoice_number' => $invoice->invoice_number,
                     'date' => $invoice->sold_at,
                     'patient_name' => $invoice->patient ? $invoice->patient->full_name : null,
                     'category' => 'medicine_sale',
                     'category_label' => 'Pharmacy / Inventory',
-                    'item_types' => '',
+                    'item_types' => $itemNames,
                     'user_name' => $invoice->user ? $invoice->user->full_name : null,
                     'status' => $invoice->status,
                     'subtotal' => (float) $invoice->subtotal,

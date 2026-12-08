@@ -56,7 +56,7 @@ class FinanceInvoicesReportTest extends TestCase
             ]),
         ]);
 
-        foreach (['invoice_items', 'invoices', 'dental_treatments', 'aesthetic_invoices', 'medicine_sale_invoices', 'patients', 'users', 'settings', 'clinics'] as $table) {
+        foreach (['invoice_items', 'invoices', 'dental_treatments', 'aesthetic_invoice_items', 'aesthetic_treatments', 'aesthetic_invoices', 'medicine_transactions', 'medicines', 'medicine_sale_invoices', 'patients', 'users', 'settings', 'clinics'] as $table) {
             Schema::dropIfExists($table);
         }
 
@@ -163,6 +163,57 @@ class FinanceInvoicesReportTest extends TestCase
             $table->unsignedBigInteger('created_by')->nullable();
             $table->timestamps();
             $table->softDeletes();
+        });
+
+        Schema::create('aesthetic_treatments', function (Blueprint $table) {
+            $table->id();
+            $table->string('tenant_id')->nullable();
+            $table->string('name');
+            $table->string('category')->nullable();
+            $table->decimal('default_price', 10, 2)->default(0);
+            $table->timestamps();
+            $table->softDeletes();
+        });
+
+        Schema::create('aesthetic_invoice_items', function (Blueprint $table) {
+            $table->id();
+            $table->string('tenant_id')->nullable();
+            $table->unsignedBigInteger('invoice_id');
+            $table->unsignedBigInteger('treatment_id')->nullable();
+            $table->string('description');
+            $table->unsignedInteger('quantity')->default(1);
+            $table->decimal('unit_price', 12, 2)->default(0);
+            $table->decimal('discount', 12, 2)->default(0);
+            $table->decimal('total_price', 12, 2)->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('medicines', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('clinic_id')->nullable();
+            $table->string('name');
+            $table->timestamps();
+        });
+
+        Schema::create('medicine_transactions', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('medicine_id');
+            $table->unsignedBigInteger('clinic_id')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable();
+            $table->unsignedBigInteger('medicine_sale_invoice_id')->nullable();
+            $table->string('type')->default('sale');
+            $table->decimal('quantity', 10, 2)->default(0);
+            $table->decimal('unit_price', 10, 2)->default(0);
+            $table->decimal('total_amount', 10, 2)->default(0);
+            $table->string('reference_number')->nullable();
+            $table->unsignedBigInteger('patient_id')->nullable();
+            $table->string('supplier_name')->nullable();
+            $table->string('payment_method')->nullable();
+            $table->decimal('stock_before', 10, 2)->default(0);
+            $table->decimal('stock_after', 10, 2)->default(0);
+            $table->text('notes')->nullable();
+            $table->date('transaction_date')->nullable();
+            $table->timestamps();
         });
 
         Schema::create('medicine_sale_invoices', function (Blueprint $table) {
@@ -310,6 +361,14 @@ class FinanceInvoicesReportTest extends TestCase
             'paid_amount' => 40,
             'status' => 'completed',
             'sold_at' => now(),
+        ], $overrides));
+    }
+
+    private function makeMedicine(array $overrides = []): \App\Models\Medicine
+    {
+        return \App\Models\Medicine::create(array_merge([
+            'clinic_id' => $this->clinic->id,
+            'name' => 'Paracetamol',
         ], $overrides));
     }
 
@@ -465,6 +524,30 @@ class FinanceInvoicesReportTest extends TestCase
         $this->assertStringStartsWith('%PDF-', $response->getContent());
     }
 
+    /**
+     * Regression test: a clinic's UI locale can stay English while its
+     * patient/staff names are Arabic (e.g. an Arabic-speaking country using
+     * an English interface). Previously that combination always rendered
+     * via DomPDF - which has no Arabic shaping/bidi support - producing the
+     * "opposite/separated letters" artifact. The report must detect Arabic
+     * text in the row data itself (not just app()->getLocale()) and route
+     * to the Arabic-capable mPDF renderer regardless of UI locale.
+     */
+    public function test_invoices_report_pdf_print_uses_arabic_renderer_when_patient_name_is_arabic_even_if_ui_locale_is_english(): void
+    {
+        $this->patient->update(['first_name' => 'محمد', 'last_name' => 'الأحمد']);
+        $this->makeInvoice(['total_amount' => 100]);
+
+        // UI locale stays English the whole time.
+        $this->assertSame('en', app()->getLocale());
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.invoices.print'));
+
+        $response->assertOk();
+        $response->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
+
     public function test_invoices_report_pdf_print_arabic_landscape_renders_successfully(): void
     {
         $this->makeInvoice(['total_amount' => 100]);
@@ -519,6 +602,39 @@ class FinanceInvoicesReportTest extends TestCase
     }
 
     /**
+     * Regression test: pharmacy sale invoices previously always showed '-'
+     * in the "Item Type(s)" column because item_types was hardcoded to ''
+     * for this source - even though each sale has line items referencing
+     * real medicines. The report row should list the medicine(s) sold.
+     */
+    public function test_invoices_report_shows_medicine_names_as_item_types_for_pharmacy_sales(): void
+    {
+        $invoice = $this->makeMedicineSaleInvoice(['total' => 40, 'paid_amount' => 40]);
+        $medicine = $this->makeMedicine(['name' => 'Amoxicillin']);
+
+        \App\Models\MedicineTransaction::create([
+            'medicine_id' => $medicine->id,
+            'clinic_id' => $this->clinic->id,
+            'user_id' => $this->admin->id,
+            'medicine_sale_invoice_id' => $invoice->id,
+            'type' => 'sale',
+            'quantity' => 2,
+            'unit_price' => 20,
+            'total_amount' => 40,
+            'stock_before' => 10,
+            'stock_after' => 8,
+            'transaction_date' => now()->toDateString(),
+        ]);
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.invoices'));
+
+        $response->assertOk();
+        $response->assertViewHas('invoices', function ($invoices) {
+            return $invoices->first()->item_types === 'Amoxicillin';
+        });
+    }
+
+    /**
      * Regression test: a clinic running Aesthetic sessions must see those
      * invoices too, since they're stored in aesthetic_invoices rather than
      * the generic invoices table.
@@ -531,6 +647,41 @@ class FinanceInvoicesReportTest extends TestCase
 
         $response->assertOk();
         $response->assertViewHas('summary', fn ($summary) => $summary['count'] === 1 && (float) $summary['total_amount'] === 80.0);
+    }
+
+    /**
+     * Regression test: aesthetic invoices previously always showed '-' in
+     * the "Item Type(s)" column because item_types was hardcoded to '' for
+     * this source - even though each invoice has line items referencing a
+     * treatment. The report row should list the treatment name(s).
+     */
+    public function test_invoices_report_shows_treatment_names_as_item_types_for_aesthetic_invoices(): void
+    {
+        $this->actingAs($this->admin);
+
+        $invoice = $this->makeAestheticInvoice(['total_amount' => 80, 'paid_amount' => 80]);
+        $treatment = \App\Models\AestheticTreatment::create([
+            'tenant_id' => $this->clinic->tenant_id,
+            'name' => 'Botox',
+            'category' => 'injectable',
+            'default_price' => 80,
+        ]);
+
+        \App\Models\AestheticInvoiceItem::create([
+            'invoice_id' => $invoice->id,
+            'treatment_id' => $treatment->id,
+            'description' => 'Botox session',
+            'quantity' => 1,
+            'unit_price' => 80,
+            'total_price' => 80,
+        ]);
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.invoices'));
+
+        $response->assertOk();
+        $response->assertViewHas('invoices', function ($invoices) {
+            return $invoices->first()->item_types === 'Botox';
+        });
     }
 
     public function test_invoices_report_combines_all_three_invoice_sources_with_all_categories(): void

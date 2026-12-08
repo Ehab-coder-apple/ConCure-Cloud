@@ -56,7 +56,8 @@
     </style>
 </head>
 <body>
-    <h1>{{ __('Invoices Report') }}</h1>
+    @include('components.pdf-clinic-header', ['documentTitle' => __('Invoices Report')])
+
     <div class="subtitle">
         {{ __('Period') }}: {{ $filters['date_from']->format('M d, Y') }} - {{ $filters['date_to']->format('M d, Y') }}
         @if($filters['category']) | {{ __('Category') }}: {{ ucfirst(str_replace('_', ' ', $filters['category'])) }} @endif
