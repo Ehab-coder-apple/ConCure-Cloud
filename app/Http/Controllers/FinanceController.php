@@ -1298,10 +1298,41 @@ class FinanceController extends Controller
 
         $currencySymbol = $this->getCurrencySymbol($currency);
 
+        // Route to the Arabic-shaping mPDF renderer whenever the UI locale
+        // is Arabic or the clinic's own name/address (always shown in the
+        // shared pdf-clinic-header partial) contains Arabic text - DomPDF
+        // cannot shape Arabic glyphs, so it renders them as disconnected,
+        // visually-reversed letters.
+        if (app()->getLocale() === 'ar'
+            || $this->containsArabicText($this->clinicHeaderArabicCheckStrings($user->clinic_id))
+        ) {
+            return $this->printCashFlowReportArabic($cashFlowData, $dateFrom, $dateTo, $currencySymbol);
+        }
+
         $pdf = Pdf::loadView('finance.reports.cash-flow-pdf', compact('cashFlowData', 'dateFrom', 'dateTo', 'currencySymbol'));
         $pdf->setPaper('a4', 'portrait');
 
         return $pdf->stream('cash-flow-report-' . now()->format('Y-m-d') . '.pdf');
+    }
+
+    /**
+     * Render the Cash Flow report with proper Arabic shaping + RTL layout
+     * via mPDF. See printInvoicesReportArabic()'s docblock for why DomPDF
+     * can't be used when Arabic text is present.
+     */
+    private function printCashFlowReportArabic(array $cashFlowData, \Carbon\Carbon $dateFrom, \Carbon\Carbon $dateTo, string $currencySymbol)
+    {
+        $mpdf = $this->buildArabicSafeMpdf('portrait', __('Cash Flow Report'));
+
+        $html = view('finance.reports.cash-flow-pdf-ar', compact('cashFlowData', 'dateFrom', 'dateTo', 'currencySymbol'))->render();
+        $mpdf->WriteHTML($html);
+
+        $filename = 'cash-flow-report-' . now()->format('Y-m-d') . '.pdf';
+
+        return response($mpdf->Output($filename, \Mpdf\Output\Destination::STRING_RETURN), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+        ]);
     }
 
     /**
@@ -1370,10 +1401,36 @@ class FinanceController extends Controller
 
         $currencySymbol = $this->getCurrencySymbol($currency);
 
+        if (app()->getLocale() === 'ar'
+            || $this->containsArabicText($this->clinicHeaderArabicCheckStrings($user->clinic_id))
+        ) {
+            return $this->printProfitLossReportArabic($profitLossData, $dateFrom, $dateTo, $currencySymbol);
+        }
+
         $pdf = Pdf::loadView('finance.reports.profit-loss-pdf', compact('profitLossData', 'dateFrom', 'dateTo', 'currencySymbol'));
         $pdf->setPaper('a4', 'portrait');
 
         return $pdf->stream('profit-loss-report-' . now()->format('Y-m-d') . '.pdf');
+    }
+
+    /**
+     * Render the Profit & Loss report with proper Arabic shaping + RTL
+     * layout via mPDF. See printInvoicesReportArabic()'s docblock for why
+     * DomPDF can't be used when Arabic text is present.
+     */
+    private function printProfitLossReportArabic(array $profitLossData, \Carbon\Carbon $dateFrom, \Carbon\Carbon $dateTo, string $currencySymbol)
+    {
+        $mpdf = $this->buildArabicSafeMpdf('portrait', __('Profit & Loss Report'));
+
+        $html = view('finance.reports.profit-loss-pdf-ar', compact('profitLossData', 'dateFrom', 'dateTo', 'currencySymbol'))->render();
+        $mpdf->WriteHTML($html);
+
+        $filename = 'profit-loss-report-' . now()->format('Y-m-d') . '.pdf';
+
+        return response($mpdf->Output($filename, \Mpdf\Output\Destination::STRING_RETURN), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+        ]);
     }
 
     /**
@@ -1468,10 +1525,39 @@ class FinanceController extends Controller
 
         $currencySymbol = $this->getCurrencySymbol($currency);
 
+        $rowNames = array_map(fn ($row) => $row['user_name'] ?? null, $reportData['rows'] ?? []);
+
+        if (app()->getLocale() === 'ar'
+            || $this->containsArabicText($this->clinicHeaderArabicCheckStrings($user->clinic_id))
+            || $this->containsArabicText($rowNames)
+        ) {
+            return $this->printUserPerformanceReportArabic($reportData, $dateFrom, $dateTo, $currencySymbol);
+        }
+
         $pdf = Pdf::loadView('finance.reports.user-performance-pdf', compact('reportData', 'dateFrom', 'dateTo', 'currencySymbol'));
         $pdf->setPaper('a4', 'landscape');
 
         return $pdf->stream('user-performance-report-' . now()->format('Y-m-d') . '.pdf');
+    }
+
+    /**
+     * Render the Per-User Financial report with proper Arabic shaping + RTL
+     * layout via mPDF. See printInvoicesReportArabic()'s docblock for why
+     * DomPDF can't be used when Arabic text is present.
+     */
+    private function printUserPerformanceReportArabic(array $reportData, \Carbon\Carbon $dateFrom, \Carbon\Carbon $dateTo, string $currencySymbol)
+    {
+        $mpdf = $this->buildArabicSafeMpdf('landscape', __('Per User Financial Report'));
+
+        $html = view('finance.reports.user-performance-pdf-ar', compact('reportData', 'dateFrom', 'dateTo', 'currencySymbol'))->render();
+        $mpdf->WriteHTML($html);
+
+        $filename = 'user-performance-report-' . now()->format('Y-m-d') . '.pdf';
+
+        return response($mpdf->Output($filename, \Mpdf\Output\Destination::STRING_RETURN), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+        ]);
     }
 
     /**
@@ -1596,7 +1682,10 @@ class FinanceController extends Controller
         // bidi/Arabic-presentation-forms support, so any Arabic text it
         // renders comes out with isolated, unshaped, left-to-right letters -
         // the exact "opposite/separated letters" symptom this fixes.
-        if (app()->getLocale() === 'ar' || $this->invoicesReportContainsArabic($invoices)) {
+        if (app()->getLocale() === 'ar'
+            || $this->invoicesReportContainsArabic($invoices)
+            || $this->containsArabicText($this->clinicHeaderArabicCheckStrings($user->clinic_id))
+        ) {
             return $this->printInvoicesReportArabic($invoices, $summary, $filters, $currencySymbol, $orientation);
         }
 
@@ -1615,10 +1704,8 @@ class FinanceController extends Controller
     private function invoicesReportContainsArabic(\Illuminate\Support\Collection $rows): bool
     {
         foreach ($rows as $row) {
-            foreach ([$row->patient_name, $row->user_name, $row->item_types] as $text) {
-                if ($text && preg_match('/[\x{0600}-\x{06FF}]/u', $text)) {
-                    return true;
-                }
+            if ($this->containsArabicText([$row->patient_name, $row->user_name, $row->item_types])) {
+                return true;
             }
         }
 
@@ -1626,27 +1713,53 @@ class FinanceController extends Controller
     }
 
     /**
-     * Render the Invoices Report PDF with proper Arabic shaping and RTL
-     * layout via mPDF. DomPDF has no bidi/Arabic-presentation-forms support
-     * at all (it renders each letter in isolated form, left-to-right,
-     * which is exactly the "ر ي ت ا و ف ل ا" symptom reported), whereas
-     * mPDF ships native Arabic shaping + bidi reordering once
-     * 'directionality' is set to 'rtl' - no manual glyph reversal needed.
+     * True if any of the given strings contains Arabic-script text.
      *
-     * 'xbriyaz' is mPDF's bundled Arabic-shaping font (same one already
-     * relied on for the Arabic Features PDF) - it has full Arabic OTL
-     * (ligature/joining) support out of the box, unlike the Amiri TTF
-     * shipped in storage/fonts/ which mPDF's parser can't read (see the
-     * comment in featuresPdfArabic()). Kashida (tatweel) insertion is
-     * disabled for the same readability reason as that method.
+     * Shared by every finance report's PDF-renderer decision: DomPDF has no
+     * bidi/Arabic-presentation-forms support at all, so ANY Arabic text it
+     * renders - not just report rows, but also the clinic name/address in
+     * the shared pdf-clinic-header partial every report PDF includes -
+     * comes out as disconnected, visually-reversed letters. Whenever this
+     * returns true the report must be routed through the mPDF-based
+     * Arabic-safe renderer instead.
      */
-    private function printInvoicesReportArabic(
-        \Illuminate\Support\Collection $invoices,
-        array $summary,
-        array $filters,
-        string $currencySymbol,
-        string $orientation
-    ) {
+    private function containsArabicText(array $strings): bool
+    {
+        foreach ($strings as $text) {
+            if ($text && preg_match('/[\x{0600}-\x{06FF}]/u', (string) $text)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Strings worth scanning for Arabic script that are common to every
+     * finance report PDF regardless of its own row data: the clinic's own
+     * name and address, which appear in the pdf-clinic-header partial on
+     * every single finance report PDF.
+     */
+    private function clinicHeaderArabicCheckStrings(?int $clinicId): array
+    {
+        $info = \App\Helpers\ClinicHelper::getClinicInfo($clinicId);
+
+        return [$info['name'] ?? null, $info['address'] ?? null];
+    }
+
+    /**
+     * Build a ready-to-use mPDF instance configured for Arabic shaping +
+     * RTL layout, shared by every finance report's Arabic-safe PDF
+     * renderer. Mirrors printInvoicesReportArabic()'s original setup
+     * (itself mirrored from Master\DashboardController::featuresPdfArabic()).
+     *
+     * 'xbriyaz' is mPDF's bundled Arabic-shaping font - it has full Arabic
+     * OTL (ligature/joining) support out of the box, unlike the Amiri TTF
+     * shipped in storage/fonts/ which mPDF's parser can't read. Kashida
+     * (tatweel) insertion is disabled for readability.
+     */
+    private function buildArabicSafeMpdf(string $orientation, string $title): \Mpdf\Mpdf
+    {
         $tempDir = storage_path('mpdf/temp');
         if (!is_dir($tempDir)) {
             @mkdir($tempDir, 0755, true);
@@ -1683,7 +1796,34 @@ class FinanceController extends Controller
         ]);
 
         $mpdf->SetDirectionality('rtl');
-        $mpdf->SetTitle(__('Invoices Report'));
+        $mpdf->SetTitle($title);
+
+        return $mpdf;
+    }
+
+    /**
+     * Render the Invoices Report PDF with proper Arabic shaping and RTL
+     * layout via mPDF. DomPDF has no bidi/Arabic-presentation-forms support
+     * at all (it renders each letter in isolated form, left-to-right,
+     * which is exactly the "ر ي ت ا و ف ل ا" symptom reported), whereas
+     * mPDF ships native Arabic shaping + bidi reordering once
+     * 'directionality' is set to 'rtl' - no manual glyph reversal needed.
+     *
+     * 'xbriyaz' is mPDF's bundled Arabic-shaping font (same one already
+     * relied on for the Arabic Features PDF) - it has full Arabic OTL
+     * (ligature/joining) support out of the box, unlike the Amiri TTF
+     * shipped in storage/fonts/ which mPDF's parser can't read (see the
+     * comment in featuresPdfArabic()). Kashida (tatweel) insertion is
+     * disabled for the same readability reason as that method.
+     */
+    private function printInvoicesReportArabic(
+        \Illuminate\Support\Collection $invoices,
+        array $summary,
+        array $filters,
+        string $currencySymbol,
+        string $orientation
+    ) {
+        $mpdf = $this->buildArabicSafeMpdf($orientation, __('Invoices Report'));
 
         $html = view('finance.reports.invoices-pdf-ar', compact('invoices', 'summary', 'filters', 'currencySymbol', 'orientation'))->render();
         $mpdf->WriteHTML($html);

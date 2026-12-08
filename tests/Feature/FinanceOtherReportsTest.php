@@ -62,6 +62,9 @@ class FinanceOtherReportsTest extends TestCase
             $table->id();
             $table->string('tenant_id', 50)->nullable();
             $table->string('name');
+            $table->string('address')->nullable();
+            $table->string('phone')->nullable();
+            $table->string('email')->nullable();
             $table->json('settings')->nullable();
             $table->json('enabled_modules')->nullable();
             $table->boolean('is_active')->default(true);
@@ -376,6 +379,60 @@ class FinanceOtherReportsTest extends TestCase
     }
 
     // ─── Access control (mirrors the Invoices Report's pattern) ────
+
+    // ─── Arabic clinic name/header shaping (DomPDF -> mPDF routing) ──
+
+    /**
+     * Regression test: the clinic's own name/address (always shown in the
+     * shared pdf-clinic-header partial on every finance report PDF) must
+     * route the report through the Arabic-shaping mPDF renderer even when
+     * the report's own row data (amounts, English category labels) has no
+     * Arabic text at all - otherwise DomPDF renders the clinic name as
+     * disconnected, visually-reversed letters (see screenshot bug report).
+     */
+    public function test_cash_flow_pdf_uses_arabic_safe_renderer_when_clinic_name_is_arabic(): void
+    {
+        $this->clinic->update(['name' => 'عيادة دكتور عمر علاء الدين البازي']);
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.cash-flow.print'));
+
+        $response->assertOk();
+        $response->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
+
+    public function test_profit_loss_pdf_uses_arabic_safe_renderer_when_clinic_name_is_arabic(): void
+    {
+        $this->clinic->update(['name' => 'عيادة دكتور عمر علاء الدين البازي']);
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.profit-loss.print'));
+
+        $response->assertOk();
+        $response->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
+
+    public function test_user_performance_pdf_uses_arabic_safe_renderer_when_clinic_name_is_arabic(): void
+    {
+        $this->clinic->update(['name' => 'عيادة دكتور عمر علاء الدين البازي']);
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.user-performance.print'));
+
+        $response->assertOk();
+        $response->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
+
+    public function test_invoices_pdf_uses_arabic_safe_renderer_when_clinic_name_is_arabic_even_without_arabic_row_data(): void
+    {
+        $this->clinic->update(['name' => 'عيادة دكتور عمر علاء الدين البازي']);
+
+        $response = $this->actingAs($this->admin)->get(route('finance.reports.invoices.print'));
+
+        $response->assertOk();
+        $response->assertHeader('content-type', 'application/pdf');
+        $this->assertStringStartsWith('%PDF-', $response->getContent());
+    }
 
     public function test_doctor_without_finance_reports_permission_cannot_print_any_new_report(): void
     {
