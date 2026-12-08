@@ -65,9 +65,12 @@
                             <div class="col-md-6">
                                 <label for="barcodeScanInput" class="form-label">
                                     <i class="fas fa-barcode me-1"></i>{{ __('Scan Barcode') }}
+                                    <span id="scannerStatusBadge" class="badge bg-secondary ms-2">
+                                        <i class="fas fa-circle-notch me-1"></i>{{ __('Waiting for scanner…') }}
+                                    </span>
                                 </label>
                                 <input type="text" id="barcodeScanInput" class="form-control" autocomplete="off"
-                                       placeholder="{{ __('Scan a medicine barcode with a USB/Bluetooth scanner...') }}">
+                                       placeholder="{{ __('Click here, then scan a medicine barcode with a USB/Bluetooth scanner...') }}">
                                 <div id="barcodeScanFeedback" class="form-text"></div>
                             </div>
                         </div>
@@ -260,11 +263,61 @@
     // decoded value, so no lookup/row logic needs to be duplicated.
     const barcodeInput = document.getElementById('barcodeScanInput');
     const barcodeFeedback = document.getElementById('barcodeScanFeedback');
+    const scannerStatusBadge = document.getElementById('scannerStatusBadge');
 
     function showBarcodeFeedback(message, isError) {
         barcodeFeedback.textContent = message;
         barcodeFeedback.classList.toggle('text-danger', !!isError);
         barcodeFeedback.classList.toggle('text-success', !isError);
+    }
+
+    // ─── Scanner "connected" indicator ─────────────────────────────
+    // A USB/Bluetooth barcode scanner is a "keyboard wedge" device: the OS
+    // sees it as a regular keyboard, so there is no app-level pairing or
+    // handshake to detect - the browser only ever sees keystrokes landing
+    // in whatever field is focused. To still give staff a clear "yes, the
+    // scanner is talking to this page" signal, we time the gap between
+    // keystrokes typed into this field: a scanner fires an entire barcode
+    // in well under 100ms, while the fastest human typing is normally
+    // 80-150ms+ per character. A burst of characters averaging under the
+    // threshold below - ending in the Enter the scanner always sends - is
+    // treated as a genuine scan and flips the badge to "Connected".
+    const SCANNER_MAX_AVG_INTERVAL_MS = 40;
+    let keyTimestamps = [];
+    let scannerConfirmed = false;
+
+    function setScannerBadge(state) {
+        if (state === 'connected') {
+            scannerStatusBadge.className = 'badge bg-success ms-2';
+            scannerStatusBadge.innerHTML = '<i class="fas fa-check-circle me-1"></i>{{ __('Scanner Connected') }}';
+        } else if (state === 'unfocused') {
+            scannerStatusBadge.className = 'badge bg-warning text-dark ms-2';
+            scannerStatusBadge.innerHTML = '<i class="fas fa-exclamation-triangle me-1"></i>{{ __('Click the field above to scan') }}';
+        } else {
+            scannerStatusBadge.className = 'badge bg-secondary ms-2';
+            scannerStatusBadge.innerHTML = '<i class="fas fa-circle-notch me-1"></i>{{ __('Waiting for scanner…') }}';
+        }
+    }
+
+    function recordKeystroke() {
+        const now = performance.now();
+        keyTimestamps.push(now);
+        // Only need the last few intervals to judge scan speed.
+        if (keyTimestamps.length > 20) {
+            keyTimestamps.shift();
+        }
+    }
+
+    function wasFastEnoughToBeScanner() {
+        if (keyTimestamps.length < 3) {
+            return false; // too short a code to judge reliably
+        }
+        let totalInterval = 0;
+        for (let i = 1; i < keyTimestamps.length; i++) {
+            totalInterval += keyTimestamps[i] - keyTimestamps[i - 1];
+        }
+        const avgInterval = totalInterval / (keyTimestamps.length - 1);
+        return avgInterval <= SCANNER_MAX_AVG_INTERVAL_MS;
     }
 
     function findRowByMedicineId(medicineId) {
@@ -302,11 +355,34 @@
         barcodeInput.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') {
                 e.preventDefault();
+
+                if (!scannerConfirmed && wasFastEnoughToBeScanner()) {
+                    scannerConfirmed = true;
+                    setScannerBadge('connected');
+                }
+                keyTimestamps = [];
+
                 handleScannedCode(barcodeInput.value);
                 barcodeInput.value = '';
                 barcodeInput.focus();
+            } else if (e.key.length === 1) {
+                // Ignore modifier/navigation keys (Shift, Tab, arrows, etc.)
+                // so only actual barcode characters affect the timing.
+                recordKeystroke();
             }
         });
+
+        barcodeInput.addEventListener('focus', function () {
+            setScannerBadge(scannerConfirmed ? 'connected' : 'idle');
+        });
+        barcodeInput.addEventListener('blur', function () {
+            // The field has to be focused for a keyboard-wedge scanner to
+            // deliver keystrokes here at all, so make it obvious when that's
+            // not the case rather than leaving a stale "Connected" badge up
+            // while scans are silently going nowhere.
+            setScannerBadge('unfocused');
+        });
+
         // Keep the scan input focused by default so a hardware scanner can
         // be used immediately without clicking into the field first.
         barcodeInput.focus();
