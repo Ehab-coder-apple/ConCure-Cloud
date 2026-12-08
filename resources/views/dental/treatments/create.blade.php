@@ -104,7 +104,11 @@
                                 <button type="button" class="btn btn-primary" onclick="addProcedure()">
                                     <i class="fas fa-plus"></i> {{ __('Add') }}
                                 </button>
+                                <button type="button" class="btn btn-outline-secondary" onclick="showAddProcedureModal()" title="{{ __('Add a custom procedure for your clinic') }}">
+                                    <i class="fas fa-plus-circle"></i> {{ __('New Procedure') }}
+                                </button>
                             </div>
+                            <small class="text-muted">{{ __('Missing a procedure? Click "New Procedure" to add one just for your clinic.') }}</small>
 
                             <div id="selected_procedures" class="border rounded p-3 bg-light">
                                 <p class="text-muted mb-0" id="no_procedures_msg">{{ __('No procedures selected. Select from dropdown and click Add.') }}</p>
@@ -922,6 +926,101 @@ function createDentalChart() {
         submitBtn.innerHTML = originalText;
     });
 }
+
+// Show the "add custom procedure" modal
+function showAddProcedureModal() {
+    const modal = new bootstrap.Modal(document.getElementById('addProcedureModal'));
+    modal.show();
+}
+
+// Create a clinic-specific procedure via AJAX and inject it into the
+// procedure dropdown (under its category's optgroup) without a page reload.
+function createDentalProcedure() {
+    const csrfTokenMeta = document.querySelector('meta[name="csrf-token"]');
+    const name = document.getElementById('new_procedure_name').value.trim();
+    const category = document.getElementById('new_procedure_category').value;
+    const code = document.getElementById('new_procedure_code').value.trim();
+    const cost = document.getElementById('new_procedure_cost').value;
+    const duration = document.getElementById('new_procedure_duration').value;
+    const description = document.getElementById('new_procedure_description').value.trim();
+
+    if (!name || !category) {
+        alert('{{ __("Name and category are required") }}');
+        return;
+    }
+
+    const submitBtn = document.getElementById('add-procedure-submit-btn');
+    const originalText = submitBtn.innerHTML;
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i> {{ __("Saving...") }}';
+
+    fetch('{{ route('dental.procedures.store') }}', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-TOKEN': csrfTokenMeta.content,
+            'Accept': 'application/json'
+        },
+        body: JSON.stringify({
+            name: name,
+            category: category,
+            code: code || null,
+            default_cost: cost || null,
+            estimated_duration_minutes: duration || null,
+            description: description || null
+        })
+    })
+    .then(response => {
+        if (!response.ok) {
+            return response.json().then(err => { throw new Error(err.message || 'Server error'); });
+        }
+        return response.json();
+    })
+    .then(data => {
+        if (!data.success) {
+            throw new Error(data.message || '{{ __("Unknown error") }}');
+        }
+
+        const procedure = data.procedure;
+        const selector = document.getElementById('procedure_selector');
+
+        // Find (or create) the optgroup for this category, keeping the
+        // same label the server-rendered groups use.
+        let optgroup = selector.querySelector(`optgroup[data-category="${procedure.category}"]`);
+        if (!optgroup) {
+            optgroup = document.createElement('optgroup');
+            optgroup.label = procedure.category_label;
+            optgroup.dataset.category = procedure.category;
+            selector.appendChild(optgroup);
+        }
+
+        const option = document.createElement('option');
+        option.value = procedure.id;
+        option.dataset.name = procedure.name;
+        option.dataset.code = procedure.code || '';
+        option.dataset.cost = procedure.cost || '';
+        option.dataset.duration = procedure.duration || '';
+        option.dataset.description = procedure.description || '';
+        option.textContent = procedure.code ? `${procedure.name} (${procedure.code})` : procedure.name;
+        optgroup.appendChild(option);
+
+        selector.value = procedure.id;
+
+        // Close modal and reset its fields
+        bootstrap.Modal.getInstance(document.getElementById('addProcedureModal')).hide();
+        document.getElementById('add_procedure_form').reset();
+
+        alert('{{ __("Procedure added. You can now select it from the dropdown.") }}');
+    })
+    .catch(error => {
+        console.error('Error:', error);
+        alert('{{ __("Error adding procedure: ") }}' + error.message);
+    })
+    .finally(() => {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = originalText;
+    });
+}
 </script>
 @endpush
 
@@ -960,6 +1059,68 @@ function createDentalChart() {
                     {{ __('Create Chart') }}
                 </button>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- Add Custom Procedure Modal -->
+<div class="modal fade" id="addProcedureModal" tabindex="-1" aria-labelledby="addProcedureModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form id="add_procedure_form">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="addProcedureModalLabel">
+                        <i class="fas fa-plus-circle me-2"></i>
+                        {{ __('Add Custom Procedure') }}
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted small">{{ __('This procedure will be added to your clinic only - it will not appear for other clinics.') }}</p>
+                    <div class="mb-3">
+                        <label for="new_procedure_name" class="form-label">{{ __('Procedure Name') }} <span class="text-danger">*</span></label>
+                        <input type="text" id="new_procedure_name" class="form-control" required maxlength="255" placeholder="{{ __('e.g. Pulpotomy - Primary Tooth') }}">
+                    </div>
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label for="new_procedure_category" class="form-label">{{ __('Category') }} <span class="text-danger">*</span></label>
+                            <select id="new_procedure_category" class="form-select" required>
+                                @foreach(\App\Models\DentalProcedure::CATEGORIES as $key => $label)
+                                    <option value="{{ $key }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="col-md-6 mb-3">
+                            <label for="new_procedure_code" class="form-label">{{ __('Code') }} <small class="text-muted">({{ __('optional') }})</small></label>
+                            <input type="text" id="new_procedure_code" class="form-control" maxlength="20" placeholder="{{ __('e.g. D9999') }}">
+                        </div>
+                    </div>
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label for="new_procedure_cost" class="form-label">{{ __('Default Cost') }} <small class="text-muted">({{ __('optional') }})</small></label>
+                            <input type="number" id="new_procedure_cost" class="form-control" min="0" step="0.01">
+                        </div>
+                        <div class="col-md-6 mb-3">
+                            <label for="new_procedure_duration" class="form-label">{{ __('Duration (minutes)') }} <small class="text-muted">({{ __('optional') }})</small></label>
+                            <input type="number" id="new_procedure_duration" class="form-control" min="0" step="1">
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label for="new_procedure_description" class="form-label">{{ __('Description') }} <small class="text-muted">({{ __('optional') }})</small></label>
+                        <textarea id="new_procedure_description" class="form-control" rows="2" maxlength="1000"></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">
+                        <i class="fas fa-times me-1"></i>
+                        {{ __('Cancel') }}
+                    </button>
+                    <button type="button" class="btn btn-primary" id="add-procedure-submit-btn" onclick="createDentalProcedure()">
+                        <i class="fas fa-save me-1"></i>
+                        {{ __('Add Procedure') }}
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 </div>

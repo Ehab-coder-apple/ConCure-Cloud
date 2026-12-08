@@ -779,6 +779,9 @@ Route::middleware(['auth', 'activation', 'storage.quota'])->group(function () {
             Route::delete('/canals/{canalTreatment}', [App\Http\Controllers\CanalTreatmentController::class, 'destroy'])->name('canals.destroy');
         });
 
+        // Dental Procedures (clinic-specific additions to the global catalog)
+        Route::post('/procedures', [App\Http\Controllers\DentalProcedureController::class, 'store'])->name('procedures.store');
+
         // Canal Treatment Patient History
         Route::get('/patients/{patient}/canal-history', [App\Http\Controllers\CanalTreatmentController::class, 'patientHistory'])->name('canal-history');
 
